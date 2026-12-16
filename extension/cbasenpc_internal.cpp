@@ -11,9 +11,11 @@
 
 // CBaseEntity/any class with a vtable (npc destruction)
 #ifdef __linux__
-SH_DECL_MANUALHOOK0_void(CBaseNPC_Dtor, 1, 0, 0);
+static constexpr int kNPCDestructorSlot = 1;
+SH_DECL_MANUALHOOK0_void(CBaseNPC_Dtor, kNPCDestructorSlot, 0, 0);
 #else
-SH_DECL_MANUALHOOK1_void(CBaseNPC_Dtor, 0, 0, 0, unsigned int);
+static constexpr int kNPCDestructorSlot = 0;
+SH_DECL_MANUALHOOK1_void(CBaseNPC_Dtor, kNPCDestructorSlot, 0, 0, unsigned int);
 #endif
 
 // INextBotEventResponder
@@ -59,7 +61,7 @@ void CBaseNPCFactory::Create_Extra(CBaseEntity* ent)
 		// SourceHook tracks the address of each hooked vtable slot. A dispatcher
 		// copied from the native table cannot serve as the clone's original.
 		void** nativeVTable = *reinterpret_cast<void***>(ent);
-		for (int slot : {CBaseEntity::offset_GetDataDescMap, CBaseEntity::offset_UpdateOnRemove})
+		for (int slot : {CBaseEntity::offset_GetDataDescMap, CBaseEntity::offset_UpdateOnRemove, kNPCDestructorSlot})
 		{
 			if (void* original = SH_GLOB_SHPTR->GetOrigVfnPtrEntry(nativeVTable + slot))
 				CBaseNPC_Entity::vtable[slot] = original;
@@ -73,7 +75,7 @@ void CBaseNPCFactory::Create_Extra(CBaseEntity* ent)
 		original = CBaseCombatCharacter::vOnTakeDamage_Alive.Replace(CBaseNPC_Entity::vtable, &CBaseNPC_Entity::OnTakeDamage_Alive);
 		CBaseNPC_Entity::mOriginalOnTakeDamage_Alive.Init(original);
 	}
-	g_pPluginEntityFactories->InstallSharedNPCDataMapHook(CBaseNPC_Entity::vtable);
+	g_pPluginEntityFactories->InstallSharedNPCHooks(CBaseNPC_Entity::vtable);
 	vtable_replace(ent, CBaseNPC_Entity::vtable);
 	new (((CBaseNPC_Entity*)ent)->GetNPC()) CBaseNPC_Entity::CBaseNPC((NextBotCombatCharacter*)ent);
 }
@@ -96,7 +98,8 @@ CBaseNPC_Entity::CBaseNPC::CBaseNPC(NextBotCombatCharacter* ent) : CExtNPC()
 	m_type[0] = '\0';
 	m_hookids.push_back(SH_ADD_HOOK(INextBot, GetLocomotionInterface, bot, SH_MEMBER(this, &CBaseNPC_Entity::CBaseNPC::Hook_GetLocomotionInterface), false));
 	m_hookids.push_back(SH_ADD_HOOK(INextBot, GetBodyInterface, bot, SH_MEMBER(this, &CBaseNPC_Entity::CBaseNPC::Hook_GetBodyInterface), false));
-	m_hookids.push_back(SH_ADD_MANUALHOOK(CBaseNPC_Dtor, ent, SH_MEMBER((CBaseNPC_Entity*)ent, &CBaseNPC_Entity::Hook_Destructor), false));
+	if (!g_pPluginEntityFactories->HasSharedNPCDestructorHook(ent))
+		m_hookids.push_back(SH_ADD_MANUALHOOK(CBaseNPC_Dtor, ent, SH_STATIC(&CBaseNPC_Entity::Hook_Destructor), false));
 }
 
 CBaseNPC_Entity::CBaseNPC::~CBaseNPC()
@@ -122,6 +125,11 @@ IBody* CBaseNPC_Entity::CBaseNPC::Hook_GetBodyInterface(void) const
 	RETURN_META_VALUE(MRES_SUPERCEDE, m_pBody);
 }
 
+int CBaseNPC_Entity::InstallSharedDestructorHook()
+{
+	return SH_ADD_MANUALDVPHOOK(CBaseNPC_Dtor, vtable, SH_STATIC(&CBaseNPC_Entity::Hook_Destructor), false);
+}
+
 #ifdef __linux__
 void CBaseNPC_Entity::Hook_Destructor( void )
 #else
@@ -129,7 +137,7 @@ void CBaseNPC_Entity::Hook_Destructor( void )
 void CBaseNPC_Entity::Hook_Destructor( unsigned int flags )
 #endif
 {
-	BotDestroy();
+	META_IFACEPTR(CBaseNPC_Entity)->BotDestroy();
 	RETURN_META( MRES_IGNORED );
 }
 

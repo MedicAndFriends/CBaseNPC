@@ -62,10 +62,11 @@ public:
 	CBaseNPC_Entity::CBaseNPC* GetNPC(void);
 	void BotThink(void);
 	void BotSpawn(void);
+	static int InstallSharedDestructorHook();
 #ifdef __linux__
-	void Hook_Destructor( void );
+	static void Hook_Destructor( void );
 #else
-	void Hook_Destructor( unsigned int flags );
+	static void Hook_Destructor( unsigned int flags );
 #endif
 	void BotDestroy(void);
 	int OnTakeDamage(const CTakeDamageInfo& info);

@@ -26,6 +26,9 @@ reload the test plugin before trying again.
 
 - Factory ownership, installation enumeration and forwards, removal callbacks,
   ordinary entity creation and cleanup.
+- Three cycles of creating and removing the last derived NPC. Each cycle
+  checks that the derived and base removal callbacks run once in that order
+  for the expected entity and that its reference expires before recreation.
 - Int, float, bool, char, vector, string, color, and entity-handle datamaps;
   array isolation, custom inputs, and custom outputs.
 - Standalone NextBot action factory data and action lifecycle; attached initial

@@ -390,14 +390,26 @@ void CPluginEntityFactories::SDK_OnUnload()
 	handlesys->RemoveType( m_FactoryType, myself->GetIdentity() );
 	FinishPendingUninstalls();
 
-	// Keep the shared hook installed through all factory and entity cleanup.
+	// Keep all shared hooks installed through all factory and entity cleanup.
+	if (m_SharedNPCDestructorHookId)
+	{
+		if (!SH_REMOVE_HOOK_ID(m_SharedNPCDestructorHookId))
+			g_pSM->LogError(myself, "Failed to remove shared base_npc destructor hook");
+		m_SharedNPCDestructorHookId = 0;
+	}
+	if (m_SharedNPCUpdateOnRemoveHookId)
+	{
+		if (!SH_REMOVE_HOOK_ID(m_SharedNPCUpdateOnRemoveHookId))
+			g_pSM->LogError(myself, "Failed to remove shared base_npc UpdateOnRemove hook");
+		m_SharedNPCUpdateOnRemoveHookId = 0;
+	}
 	if (m_SharedNPCDataMapHookId)
 	{
 		if (!SH_REMOVE_HOOK_ID(m_SharedNPCDataMapHookId))
 			g_pSM->LogError(myself, "Failed to remove shared base_npc datamap hook");
 		m_SharedNPCDataMapHookId = 0;
-		m_SharedNPCDataMapVTable = nullptr;
 	}
+	m_SharedNPCVTable = nullptr;
 
 	forwards->ReleaseForward( m_fwdInstalledFactory );
 	forwards->ReleaseForward( m_fwdUninstalledFactory );
@@ -559,30 +571,51 @@ void CPluginEntityFactories::Hook_EntityDestructor( unsigned int flags )
 	RETURN_META(MRES_IGNORED);
 }
 
-void CPluginEntityFactories::InstallSharedNPCDataMapHook(void** vtable)
+void CPluginEntityFactories::InstallSharedNPCHooks(void** vtable)
 {
-	// This table belongs to the extension and outlives individual NPCs and maps.
-	// Hook the table directly, once, so removing the last NPC cannot tear it down.
-	if (m_SharedNPCDataMapHookId)
+	// Keep the dispatchers installed even when the last NPC is removed. Choose
+	// each fallback once so a later retry cannot duplicate existing entity hooks.
+	if (m_SharedNPCVTable)
 		return;
 
-	const int hookId = SH_ADD_MANUALDVPHOOK(FactoryEntity_GetDataDescMap, vtable,
+	m_SharedNPCVTable = vtable;
+	m_SharedNPCDataMapHookId = SH_ADD_MANUALDVPHOOK(FactoryEntity_GetDataDescMap, vtable,
 		SH_MEMBER(this, &CPluginEntityFactories::Hook_GetDataDescMap), false);
-	if (!hookId)
-	{
+	if (!m_SharedNPCDataMapHookId)
 		g_pSM->LogError(myself, "Failed to install shared base_npc datamap hook; using entity hooks");
-		return;
-	}
+	else
+		g_pSM->LogMessage(myself, "Installed shared base_npc datamap hook");
 
-	m_SharedNPCDataMapVTable = vtable;
-	m_SharedNPCDataMapHookId = hookId;
-	g_pSM->LogMessage(myself, "Installed shared base_npc datamap hook");
+	m_SharedNPCUpdateOnRemoveHookId = SH_ADD_MANUALDVPHOOK(FactoryEntity_UpdateOnRemove, vtable,
+		SH_MEMBER(this, &CPluginEntityFactories::Hook_UpdateOnRemove), false);
+	if (!m_SharedNPCUpdateOnRemoveHookId)
+		g_pSM->LogError(myself, "Failed to install shared base_npc UpdateOnRemove hook; using entity hooks");
+	else
+		g_pSM->LogMessage(myself, "Installed shared base_npc UpdateOnRemove hook");
+
+	m_SharedNPCDestructorHookId = CBaseNPC_Entity::InstallSharedDestructorHook();
+	if (!m_SharedNPCDestructorHookId)
+		g_pSM->LogError(myself, "Failed to install shared base_npc destructor hook; using entity hooks");
+	else
+		g_pSM->LogMessage(myself, "Installed shared base_npc destructor hook");
 }
 
 bool CPluginEntityFactories::HasSharedNPCDataMapHook(CBaseEntity* entity) const
 {
 	return m_SharedNPCDataMapHookId && entity &&
-		*reinterpret_cast<void***>(entity) == m_SharedNPCDataMapVTable;
+		*reinterpret_cast<void***>(entity) == m_SharedNPCVTable;
+}
+
+bool CPluginEntityFactories::HasSharedNPCUpdateOnRemoveHook(CBaseEntity* entity) const
+{
+	return m_SharedNPCUpdateOnRemoveHookId && entity &&
+		*reinterpret_cast<void***>(entity) == m_SharedNPCVTable;
+}
+
+bool CPluginEntityFactories::HasSharedNPCDestructorHook(CBaseEntity* entity) const
+{
+	return m_SharedNPCDestructorHookId && entity &&
+		*reinterpret_cast<void***>(entity) == m_SharedNPCVTable;
 }
 
 void PluginFactoryEntityRecord_t::Hook(CBaseEntity* pEntity, bool bHookDestructor)
@@ -597,7 +630,11 @@ void PluginFactoryEntityRecord_t::Hook(CBaseEntity* pEntity, bool bHookDestructo
 	{
 		m_pHookIds.push_back( SH_ADD_MANUALHOOK(FactoryEntity_GetDataDescMap, pEntity, SH_MEMBER(g_pPluginEntityFactories, &CPluginEntityFactories::Hook_GetDataDescMap), false) );
 	}
-	m_pHookIds.push_back( SH_ADD_MANUALHOOK(FactoryEntity_UpdateOnRemove, pEntity, SH_MEMBER(g_pPluginEntityFactories, &CPluginEntityFactories::Hook_UpdateOnRemove), false) );
+	if (!g_pPluginEntityFactories->HasSharedNPCUpdateOnRemoveHook(pEntity))
+	{
+		m_pHookIds.push_back(SH_ADD_MANUALHOOK(FactoryEntity_UpdateOnRemove, pEntity,
+			SH_MEMBER(g_pPluginEntityFactories, &CPluginEntityFactories::Hook_UpdateOnRemove), false));
+	}
 
 	if (bHookDestructor)
 	{
