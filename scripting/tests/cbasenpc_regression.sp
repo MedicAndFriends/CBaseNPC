@@ -21,6 +21,8 @@ public Plugin myinfo =
 int g_MapStarts, g_MapEnds, g_RoundStarts, g_RoundWins;
 int g_Runs, g_Completed, g_Passed, g_Failed, g_Skipped, g_TotalFailures;
 int g_EntityCreated, g_EntityRemoved, g_Installed, g_Uninstalled;
+int g_RemovingNpc, g_RemovalCalls;
+bool g_RemovalOrderValid;
 int g_InputValue, g_OutputCalls;
 int g_ActionCreated, g_ActionStarts, g_ActionUpdates, g_ActionEnds;
 bool g_Running;
@@ -138,6 +140,7 @@ public Action RunSuite(int args)
 	TestEntityFactory();
 	TestActionData();
 	TestDamageInfo();
+	TestSharedNpcRemoval();
 	TestNpcBehavior();
 	return Plugin_Handled;
 }
@@ -444,6 +447,53 @@ public int OnBehaviorUpdate(NextBotAction action, int actor, float interval)
 public void OnBehaviorEnd(NextBotAction action, int actor, NextBotAction next)
 {
 	g_ActionEnds++;
+}
+
+public void OnDerivedNpcRemoved(int entity)
+{
+	if (entity != g_RemovingNpc || g_RemovalCalls != 0)
+		g_RemovalOrderValid = false;
+	g_RemovalCalls++;
+}
+
+public void OnBaseNpcRemoved(int entity)
+{
+	if (entity != g_RemovingNpc || g_RemovalCalls != 1)
+		g_RemovalOrderValid = false;
+	g_RemovalCalls++;
+}
+
+void TestSharedNpcRemoval()
+{
+	CEntityFactory base = new CEntityFactory("cbasenpc_removal_base", _, OnBaseNpcRemoved);
+	base.DeriveFromNPC();
+	base.Install();
+	CEntityFactory derived = new CEntityFactory("cbasenpc_removal_derived", _, OnDerivedNpcRemoved);
+	derived.DeriveFromFactory(base);
+
+	// Uninstall removes the last NPC immediately, before the next creation.
+	for (int cycle = 0; cycle < 3; cycle++)
+	{
+		derived.Install();
+		g_RemovingNpc = CreateEntityByName("cbasenpc_removal_derived");
+		if (g_RemovingNpc == -1)
+		{
+			Check(false, "derived NPC creation for removal test");
+			derived.Uninstall();
+			break;
+		}
+
+		int ref = EntIndexToEntRef(g_RemovingNpc);
+		g_RemovalCalls = 0;
+		g_RemovalOrderValid = true;
+		derived.Uninstall();
+		Check(g_RemovalOrderValid && g_RemovalCalls == 2, "NPC removal calls derived then base exactly once");
+		Check(EntRefToEntIndex(ref) == INVALID_ENT_REFERENCE, "last derived NPC removed before recreation");
+	}
+
+	delete derived;
+	base.Uninstall();
+	delete base;
 }
 
 void TestNpcBehavior()
