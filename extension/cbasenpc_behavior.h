@@ -133,12 +133,14 @@ public:
 	virtual void Update() override;
 	virtual INextBotEventResponder *FirstContainedResponder() const override { return m_pBehavior; };
 
+	void ShutdownBehavior();
+
+private:
 	void InitBehavior();
 	void DestroyBehavior();
 
-
-private:
 	Behavior< INextBot > * m_pBehavior;
+	bool m_bShuttingDown = false;
 };
 
 class CBaseNPCPluginActionFactories : public IHandleTypeDispatch

@@ -530,7 +530,7 @@ CBaseNPCIntention::CBaseNPCIntention( INextBot * bot, CBaseNPCPluginActionFactor
 
 CBaseNPCIntention::~CBaseNPCIntention()
 {
-	DestroyBehavior();
+	ShutdownBehavior();
 }
 
 void CBaseNPCIntention::Reset()
@@ -541,6 +541,9 @@ void CBaseNPCIntention::Reset()
 
 void CBaseNPCIntention::InitBehavior()
 {
+	if (m_bShuttingDown || m_pBehavior)
+		return;
+
 	if (m_pInitialActionFactory)
 	{
 		Action< INextBot > * pAction = m_pInitialActionFactory->Create();
@@ -555,11 +558,15 @@ void CBaseNPCIntention::InitBehavior()
 
 void CBaseNPCIntention::DestroyBehavior()
 {
-	if ( !m_pBehavior )
-		return;
-
-	delete m_pBehavior;
+	auto* behavior = m_pBehavior;
 	m_pBehavior = nullptr;
+	delete behavior;
+}
+
+void CBaseNPCIntention::ShutdownBehavior()
+{
+	m_bShuttingDown = true;
+	DestroyBehavior();
 }
 
 void CBaseNPCIntention::Update()

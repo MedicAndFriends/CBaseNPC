@@ -141,6 +141,11 @@ PluginFactoryEntityRecord_t* CPluginEntityFactories::FindRecord(CBaseEntity* pEn
 
 void CPluginEntityFactories::RemoveRecord(CBaseEntity* pEntity)
 {
+	// OnEnd can look up custom actor fields through this record.
+	auto* record = FindRecord(pEntity);
+	if (record && record->m_pIntentionInterface)
+		record->m_pIntentionInterface->ShutdownBehavior();
+
 	m_Records.erase(pEntity);
 }
 
