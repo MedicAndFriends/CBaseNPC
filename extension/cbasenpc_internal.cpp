@@ -143,10 +143,11 @@ void CBaseNPC_Entity::Hook_Destructor( unsigned int flags )
 
 void CBaseNPC_Entity::BotDestroy(void)
 {
+	// End plugin actions while the NPC's body and locomotion are still available.
+	g_pPluginEntityFactories->NotifyEntityDestruction(this);
+
 	CBaseNPC* npc = this->GetNPC();
 	npc->~CBaseNPC();
-
-	g_pPluginEntityFactories->NotifyEntityDestruction(this);
 }
 
 void CBaseNPC_Entity::BotSpawn(void)

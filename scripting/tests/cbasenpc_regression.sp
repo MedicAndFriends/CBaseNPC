@@ -25,6 +25,7 @@ int g_RemovingNpc, g_RemovalCalls;
 bool g_RemovalOrderValid;
 int g_InputValue, g_OutputCalls;
 int g_ActionCreated, g_ActionStarts, g_ActionUpdates, g_ActionEnds;
+bool g_CheckNpcEndProperty, g_ActionEndReadNpcProperty;
 bool g_Running;
 CEntityFactory g_NpcFactory;
 NextBotActionFactory g_BehaviorFactory;
@@ -447,6 +448,8 @@ public int OnBehaviorUpdate(NextBotAction action, int actor, float interval)
 public void OnBehaviorEnd(NextBotAction action, int actor, NextBotAction next)
 {
 	g_ActionEnds++;
+	if (g_CheckNpcEndProperty && EntIndexToEntRef(actor) == g_NpcRef)
+		g_ActionEndReadNpcProperty = FloatEqual(GetEntPropFloat(actor, Prop_Data, "m_RegressionValue"), 2.75);
 }
 
 public void OnDerivedNpcRemoved(int entity)
@@ -690,9 +693,14 @@ public Action FinishNpcBehavior(Handle timer)
 	}
 	Check(g_ActionStarts > 0, "NextBot action OnStart");
 	Check(g_ActionUpdates > 0, "NextBot action Update");
+	int endsBeforeRemoval = g_ActionEnds;
+	g_ActionEndReadNpcProperty = false;
+	g_CheckNpcEndProperty = true;
 	g_NpcFactory.Uninstall();
+	g_CheckNpcEndProperty = false;
 	Check(EntRefToEntIndex(g_NpcRef) == INVALID_ENT_REFERENCE, "NPC factory entity cleanup");
-	Check(g_ActionEnds > 0, "NextBot action OnEnd");
+	Check(g_ActionEnds == endsBeforeRemoval + 1, "NextBot action OnEnd runs once during removal");
+	Check(g_ActionEndReadNpcProperty, "NextBot action OnEnd reads the custom NPC datamap");
 	delete g_NpcFactory;
 	delete g_BehaviorFactory;
 	g_NpcRef = INVALID_ENT_REFERENCE;

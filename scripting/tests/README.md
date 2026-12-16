@@ -32,7 +32,8 @@ reload the test plugin before trying again.
 - Int, float, bool, char, vector, string, color, and entity-handle datamaps;
   array isolation, custom inputs, and custom outputs.
 - Standalone NextBot action factory data and action lifecycle; attached initial
-  behavior, OnStart/Update/OnEnd, and explicit intention updates.
+  behavior, OnStart/Update/OnEnd, and explicit intention updates. During factory
+  removal, OnEnd must run once and read the NPC's custom datamap field.
 - Native and custom shared-vtable datamaps, NPC registry, NextBot component
   interfaces, vision memory, model Address, body bounds, locomotion properties,
   and position.
