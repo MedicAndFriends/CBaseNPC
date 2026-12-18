@@ -313,6 +313,9 @@ public:
 		return this->Call(thisPtr, func, args...);
 	}
 
+	// Needed to configure manual hooks against the same slot this VCall uses.
+	int GetVTableOffset() const { return offset; }
+
 private:
 	int offset;
 };
