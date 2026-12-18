@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    branches: [experimental1]
   pull_request:
-    branches: [master, 'feature/**']
+    branches: [experimental1, 'feature/**']
   workflow_dispatch:
 
 permissions:
