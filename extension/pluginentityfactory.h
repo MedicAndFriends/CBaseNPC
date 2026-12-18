@@ -3,6 +3,7 @@
 
 #include <vector>
 #include <memory>
+#include <map>
 
 #include <ehandle.h>
 #include <itoolentity.h>
@@ -90,10 +91,11 @@ public:
 
 	void NotifyEntityDestruction( CBaseEntity* pEntity );
 
-	void InstallSharedNPCHooks(void** vtable);
-	bool HasSharedNPCDataMapHook(CBaseEntity* entity) const;
-	bool HasSharedNPCUpdateOnRemoveHook(CBaseEntity* entity) const;
-	bool HasSharedNPCDestructorHook(CBaseEntity* entity) const;
+	void InstallNPCHooks(void** vtable);
+	void RemoveNPCHooks(void** vtable);
+	bool HasNPCDataMapHook(CBaseEntity* entity) const;
+	bool HasNPCUpdateOnRemoveHook(CBaseEntity* entity) const;
+	bool HasNPCDestructorHook(CBaseEntity* entity) const;
 	datamap_t* Hook_GetDataDescMap();
 	void Hook_UpdateOnRemove();
 #ifdef __linux__
@@ -131,10 +133,13 @@ private:
 	std::map<std::string, IEntityFactory*> m_gameFactories;
 	std::map<std::string, CPluginEntityFactory*> m_pluginFactories;
 	std::vector<int> m_hookIds;
-	void** m_SharedNPCVTable = nullptr;
-	int m_SharedNPCDataMapHookId = 0;
-	int m_SharedNPCUpdateOnRemoveHookId = 0;
-	int m_SharedNPCDestructorHookId = 0;
+	struct NPCVTableHooks_t
+	{
+		int dataMap = 0;
+		int updateOnRemove = 0;
+		int destructor = 0;
+	};
+	std::map<void**, NPCVTableHooks_t> m_NPCVTableHooks;
 };
 
 extern CPluginEntityFactories* g_pPluginEntityFactories;

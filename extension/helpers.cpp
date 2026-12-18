@@ -246,6 +246,18 @@ void** vtable_dup(void* thisPtr, size_t numFuncs)
 	return (void **)newvtable;
 }
 
+void vtable_free(void** vtable)
+{
+	if (!vtable)
+		return;
+
+#ifndef __linux__
+	free(reinterpret_cast<uint8_t*>(vtable) - sizeof(RTTICompleteObjectLocator*));
+#else
+	free(reinterpret_cast<uint8_t*>(vtable) - sizeof(vtable_prefix));
+#endif
+}
+
 void vtable_replace(void* thisPtr, void** newVtable)
 {
 	*(void ***)thisPtr = newVtable;

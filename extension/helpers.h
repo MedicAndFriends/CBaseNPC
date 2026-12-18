@@ -313,9 +313,6 @@ public:
 		return this->Call(thisPtr, func, args...);
 	}
 
-	// Needed to configure manual hooks against the same slot this VCall uses.
-	int GetVTableOffset() const { return offset; }
-
 private:
 	int offset;
 };
@@ -353,6 +350,7 @@ private:
 };
 
 void** vtable_dup(void* thisPtr, size_t numFuncs);
+void vtable_free(void** vtable);
 void vtable_replace(void* thisPtr, void** newVtable);
 
 /*template<typename ReturnType, typename... Args>
