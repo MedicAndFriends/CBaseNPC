@@ -80,6 +80,8 @@ static void PinSharedNPCVTableSlots(void** vtable)
 // SourceHook has been seen managing.
 static void** s_cleanNPCVTable = nullptr;
 static bool* s_slotEverTracked = nullptr;
+static bool* s_slotReported = nullptr;
+static bool* s_slotBadOrigReported = nullptr;
 
 static void SnapshotSharedNPCVTable(void** vtable, int entries)
 {
@@ -88,12 +90,18 @@ static void SnapshotSharedNPCVTable(void** vtable, int entries)
 
 	s_cleanNPCVTable = reinterpret_cast<void**>(std::malloc(sizeof(void*) * entries));
 	s_slotEverTracked = reinterpret_cast<bool*>(std::calloc(entries, sizeof(bool)));
-	if (!s_cleanNPCVTable || !s_slotEverTracked)
+	s_slotReported = reinterpret_cast<bool*>(std::calloc(entries, sizeof(bool)));
+	s_slotBadOrigReported = reinterpret_cast<bool*>(std::calloc(entries, sizeof(bool)));
+	if (!s_cleanNPCVTable || !s_slotEverTracked || !s_slotReported || !s_slotBadOrigReported)
 	{
 		std::free(s_cleanNPCVTable);
 		std::free(s_slotEverTracked);
+		std::free(s_slotReported);
+		std::free(s_slotBadOrigReported);
 		s_cleanNPCVTable = nullptr;
 		s_slotEverTracked = nullptr;
+		s_slotReported = nullptr;
+		s_slotBadOrigReported = nullptr;
 		g_pSM->LogError(myself, "Failed to snapshot the shared base_npc vtable");
 		return;
 	}
@@ -106,15 +114,22 @@ static void SnapshotSharedNPCVTable(void** vtable, int entries)
 // own "original", and calling the original re-enters the dispatcher forever.
 //
 // Run this on every NPC creation, before PostConstructor lets plugins hook the
-// entity, so a stale dispatcher can never be adopted as an original.
+// entity, so the table is observed before anything new touches it.
 //
-// Only slots that SourceHook has actually been seen managing are ever written
-// back. Other hooking libraries (DHooks/DynamicHooks, and anything else that
-// patches a vtable directly) are invisible to GetOrigVfnPtrEntry, and their
-// slots must be left strictly alone.
+// This pass REPORTS ONLY and writes nothing. Restoring a slot proved unsafe in
+// practice: GetOrigVfnPtrEntry cannot see DHooks/DynamicHooks, which patches
+// vtables directly, so a slot it owns can look like an abandoned SourceHook
+// slot. On a live server this pass rewrote ShouldTransmit and
+// UpdateTransmitState -- both hooked by SF2 through DHooks -- which disturbs
+// entity transmission.
+//
+// The crash fix does not depend on this pass. Pinning keeps a live vfnptr
+// record on every slot CBaseNPC owns, so none of them can be destroyed and
+// re-created from a slot that still holds a dispatcher. This pass exists to
+// surface any slot the pins do not cover.
 static void RepairSharedNPCVTable(void** vtable, int entries)
 {
-	if (!s_cleanNPCVTable || !s_slotEverTracked)
+	if (!s_cleanNPCVTable || !s_slotEverTracked || !s_slotReported || !s_slotBadOrigReported)
 		return;
 
 	for (int slot = 0; slot < entries; ++slot)
@@ -128,10 +143,11 @@ static void RepairSharedNPCVTable(void** vtable, int entries)
 
 			// If what SourceHook believes is the original no longer matches the
 			// clean table, it has already adopted a dispatcher and this slot
-			// will recurse. It cannot be repaired while the record is live, so
-			// report it; it is restored once the last hook on it goes away.
-			if (tracked != s_cleanNPCVTable[slot])
+			// will recurse. Report it once: a slot CBaseNPC owns should be
+			// pinned, so this firing means a pin is missing or ineffective.
+			if (tracked != s_cleanNPCVTable[slot] && !s_slotBadOrigReported[slot])
 			{
+				s_slotBadOrigReported[slot] = true;
 				g_pSM->LogError(myself,
 					"Shared base_npc vtable slot %d has a bad orig entry (%p, expected %p)",
 					slot, tracked, s_cleanNPCVTable[slot]);
@@ -147,12 +163,16 @@ static void RepairSharedNPCVTable(void** vtable, int entries)
 			continue;
 
 		// SourceHook has managed this slot before but no longer does, and the
-		// slot still differs from the clean table: a removed hook left its
-		// dispatcher behind. Put the real function back.
-		g_pSM->LogMessage(myself,
-			"Repaired stale dispatcher in shared base_npc vtable slot %d (%p -> %p)",
-			slot, vtable[slot], s_cleanNPCVTable[slot]);
-		vtable[slot] = s_cleanNPCVTable[slot];
+		// slot still differs from the clean table. That is either an abandoned
+		// dispatcher or another hooking library's patch, and the two cannot be
+		// told apart from here, so report it once and leave the slot alone.
+		if (!s_slotReported[slot])
+		{
+			s_slotReported[slot] = true;
+			g_pSM->LogMessage(myself,
+				"Stale entry in shared base_npc vtable slot %d (%p, clean %p) - not modified",
+				slot, vtable[slot], s_cleanNPCVTable[slot]);
+		}
 	}
 }
 
