@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [experimental1]
+    branches: [master, experimental1]
   pull_request:
-    branches: [experimental1, 'feature/**']
+    branches: [master, experimental1, 'feature/**']
   workflow_dispatch:
 
 permissions:
@@ -293,7 +293,7 @@ jobs:
   release:
     name: Release
     needs: package
-    if: github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/experimental1') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -309,9 +309,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.package.outputs.version }}
         run: |
+          # Only master publishes a release that claims to be the latest one.
+          # Builds from experimental1 go out as pre-releases, so they keep the
+          # "Pre-release" badge and /releases/latest keeps pointing at master.
+          if [ "$GITHUB_REF" = "refs/heads/master" ]; then
+            RELEASE_FLAG="--latest"
+          else
+            RELEASE_FLAG="--prerelease"
+          fi
           gh release create "$VERSION" assets/* \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "CBaseNPC $VERSION" \
-            --latest \
+            "$RELEASE_FLAG" \
             --notes "Supports 32-bit TF2 with SourceMod 1.12, and 32-bit and 64-bit TF2 with SourceMod 1.13, on Linux and Windows with Metamod:Source 1.12. Select the matching SourceMod archive and recompile plugins with the matching compiler and review the README's 2.x migration notes. Automated release built from $GITHUB_SHA."

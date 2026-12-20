@@ -228,6 +228,13 @@ void** vtable_dup(void* thisPtr, size_t numFuncs)
 #endif
 
 	uint8_t* newvtable = (uint8_t*)calloc(1, size);
+	if (!newvtable)
+	{
+		// Without this the prefix adjustment below would hand back a small
+		// non-null pointer and the caller would write through it.
+		return nullptr;
+	}
+
 	uint8_t* vtable = *(uint8_t**)thisPtr;
 
 #ifndef __linux__

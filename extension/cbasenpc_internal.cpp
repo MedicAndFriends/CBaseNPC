@@ -41,8 +41,36 @@ MCall<void> CBaseNPC_Entity::mOriginalSpawn;
 MCall<int, const CTakeDamageInfo&> CBaseNPC_Entity::mOriginalOnTakeDamage;
 MCall<int, const CTakeDamageInfo&> CBaseNPC_Entity::mOriginalOnTakeDamage_Alive;
 bool CBaseNPCFactory::s_bOriginalCallsInitialized = false;
+bool CBaseNPCFactory::s_bFrameHookInstalled = false;
 std::map<CBaseEntity*, void**> CBaseNPCFactory::s_EntityVTables;
 std::vector<void**> CBaseNPCFactory::s_RetiredVTables;
+std::vector<void**> CBaseNPCFactory::s_RetainedVTables;
+
+// The originals captured from the first NPC's table. The MCall objects are
+// static and initialised exactly once, so if a later table ever yields a
+// different original then every NPC built since the first has been calling the
+// wrong code. Checking costs three comparisons per NPC and turns a silent,
+// session-long misbehaviour into one log line.
+static void* s_capturedOriginals[3] = { nullptr, nullptr, nullptr };
+static bool s_bOriginalMismatchReported = false;
+
+static void CaptureOrCheckOriginal(int index, const char* name, void* original)
+{
+	if (!s_capturedOriginals[index])
+	{
+		s_capturedOriginals[index] = original;
+		return;
+	}
+
+	if (s_capturedOriginals[index] == original || s_bOriginalMismatchReported)
+		return;
+
+	s_bOriginalMismatchReported = true;
+	g_pSM->LogError(myself,
+		"base_npc %s original changed between NPCs (%p, first saw %p) - a hook "
+		"dispatcher has been captured as an original",
+		name, original, s_capturedOriginals[index]);
+}
 
 CBaseNPCFactory::CBaseNPCFactory()
 : CustomFactory("base_npc", &NextBotCombatCharacter::NextBotCombatCharacter_Ctor)
@@ -53,38 +81,80 @@ CBaseNPCFactory::~CBaseNPCFactory()
 {
 	if (g_pSM)
 		g_pSM->RemoveGameFrameHook(&CBaseNPCFactory::CleanupRetiredVTables);
+	s_bFrameHookInstalled = false;
 
 	for (void** vtable : s_RetiredVTables)
 	{
-		g_pPluginEntityFactories->RemoveNPCHooks(vtable);
+		// CPluginEntityFactories::SDK_OnUnload already drops its hook ids before
+		// the factory is deleted, and RemoveNPCHooks is idempotent, so in the
+		// normal shutdown order this is a no-op. It matters if the order changes.
+		if (g_pPluginEntityFactories)
+			g_pPluginEntityFactories->RemoveNPCHooks(vtable);
 		vtable_free(vtable);
 	}
 	s_RetiredVTables.clear();
+
+	// Tables held for the lifetime of the session (see CleanupRetiredVTables).
+	// The extension is going away, so nothing can reference them any more.
+	for (void** vtable : s_RetainedVTables)
+	{
+		vtable_free(vtable);
+	}
+	s_RetainedVTables.clear();
+
+	// Tables belonging to NPCs that are still alive are deliberately not freed:
+	// those entities still point at them. The allocation goes with the process.
+	s_EntityVTables.clear();
 }
 
 void CBaseNPCFactory::Create_Extra(CBaseEntity* ent)
 {
+	// An entity pointer can be reused by the allocator. If a previous NPC at this
+	// address never reached RetireEntityVTable, retire its table now rather than
+	// dropping the only reference to it when the map entry is overwritten below.
+	RetireEntityVTable(ent);
+
 	// Give each NPC its own table so per-entity SDKHooks do not share one hook chain.
 	void** vtable = vtable_dup(ent, NextBotCombatCharacter::vtable_entries);
-
-	void** nativeVTable = *reinterpret_cast<void***>(ent);
-	for (int slot : {CBaseEntity::offset_GetDataDescMap, CBaseEntity::offset_UpdateOnRemove, kNPCDestructorSlot})
+	if (!vtable)
 	{
-		// SourceHook dispatchers copied from a native table cannot serve as the
-		// original implementation on the cloned table.
+		// Out of memory. Leave the entity on the native table rather than write
+		// through a null one: this NPC will be unpatched, but the server lives.
+		g_pSM->LogError(myself, "Failed to allocate a vtable for a new base_npc");
+		new (((CBaseNPC_Entity*)ent)->GetNPC()) CBaseNPC_Entity::CBaseNPC((NextBotCombatCharacter*)ent);
+		return;
+	}
+
+	// A SourceHook dispatcher copied out of the source table cannot serve as the
+	// original implementation on the new table: the next hook installed on that
+	// slot records the dispatcher as its own original and then calls itself for
+	// ever. Ask SourceHook for the real function, on every slot.
+	//
+	// This replaces a three-slot whitelist of GetDataDescMap, UpdateOnRemove and
+	// the destructor. That whitelist left Spawn, OnTakeDamage and
+	// OnTakeDamage_Alive unguarded, which matters more than it appears: the MCall
+	// originals below are captured from the first NPC and then reused for the
+	// whole session. It also left ShouldTransmit, UpdateTransmitState, Think and
+	// TraceAttack exposed - the four slots observed recursing on a live server.
+	void** nativeVTable = *reinterpret_cast<void***>(ent);
+	for (int slot = 0; slot < NextBotCombatCharacter::vtable_entries; ++slot)
+	{
 		if (void* original = SH_GLOB_SHPTR->GetOrigVfnPtrEntry(nativeVTable + slot))
 			vtable[slot] = original;
 	}
 
 	void* original = CBaseEntity::vSpawn.Replace(vtable, &CBaseNPC_Entity::BotSpawn);
+	CaptureOrCheckOriginal(0, "Spawn", original);
 	if (!s_bOriginalCallsInitialized)
 		CBaseNPC_Entity::mOriginalSpawn.Init(original);
 
 	original = CBaseEntity::vOnTakeDamage.Replace(vtable, &CBaseNPC_Entity::OnTakeDamage);
+	CaptureOrCheckOriginal(1, "OnTakeDamage", original);
 	if (!s_bOriginalCallsInitialized)
 		CBaseNPC_Entity::mOriginalOnTakeDamage.Init(original);
 
 	original = CBaseCombatCharacter::vOnTakeDamage_Alive.Replace(vtable, &CBaseNPC_Entity::OnTakeDamage_Alive);
+	CaptureOrCheckOriginal(2, "OnTakeDamage_Alive", original);
 	if (!s_bOriginalCallsInitialized)
 		CBaseNPC_Entity::mOriginalOnTakeDamage_Alive.Init(original);
 
@@ -175,21 +245,48 @@ void CBaseNPCFactory::RetireEntityVTable(CBaseEntity* entity)
 	s_RetiredVTables.push_back(it->second);
 	s_EntityVTables.erase(it);
 
-	if (s_RetiredVTables.size() == 1 && g_pSM)
+	// Tracked explicitly rather than inferred from the queue length: this can be
+	// reached from inside CleanupRetiredVTables, where the queue has just been
+	// emptied, and adding the hook a second time there would be wrong.
+	if (!s_bFrameHookInstalled && g_pSM)
+	{
 		g_pSM->AddGameFrameHook(&CBaseNPCFactory::CleanupRetiredVTables);
+		s_bFrameHookInstalled = true;
+	}
 }
 
 void CBaseNPCFactory::CleanupRetiredVTables(bool)
 {
-	for (void** vtable : s_RetiredVTables)
-	{
-		g_pPluginEntityFactories->RemoveNPCHooks(vtable);
-		vtable_free(vtable);
-	}
-	s_RetiredVTables.clear();
+	// Take the queue by value. RemoveNPCHooks runs SourceHook teardown, which can
+	// retire another table, and that would invalidate an iterator over the live
+	// vector.
+	std::vector<void**> pending;
+	pending.swap(s_RetiredVTables);
 
-	if (g_pSM)
+	for (void** vtable : pending)
+	{
+		// Release our own hook ids here rather than on the destructor path.
+		// RemoveNPCHooks is idempotent, so a table arriving twice is harmless.
+		g_pPluginEntityFactories->RemoveNPCHooks(vtable);
+
+		// The table itself is deliberately not freed. Plugin hooks - SDKHooks,
+		// and DHooks vtable hooks, which also run through SourceHook - are keyed
+		// to the address of the slot, not to the entity. A Revert() landing after
+		// the free writes a saved original into released heap: silent corruption
+		// instead of a crash, and far harder to diagnose than the leak.
+		//
+		// The cost is 1364 bytes per NPC on a 339-entry table, reclaimed at
+		// unload. Measured against a live server at roughly 465 NPC creations a
+		// day, that is under 1 MB per day - cheaper than the race it removes.
+		s_RetainedVTables.push_back(vtable);
+	}
+
+	// Only stand down once nothing arrived while we were working.
+	if (s_RetiredVTables.empty() && g_pSM)
+	{
 		g_pSM->RemoveGameFrameHook(&CBaseNPCFactory::CleanupRetiredVTables);
+		s_bFrameHookInstalled = false;
+	}
 }
 
 void CBaseNPC_Entity::BotSpawn(void)

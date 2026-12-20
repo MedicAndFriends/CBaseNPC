@@ -97,8 +97,13 @@ public:
 private:
 	static void CleanupRetiredVTables(bool simulating);
 	static bool s_bOriginalCallsInitialized;
+	static bool s_bFrameHookInstalled;
 	static std::map<CBaseEntity*, void**> s_EntityVTables;
+	// Awaiting hook removal on the next game frame.
 	static std::vector<void**> s_RetiredVTables;
+	// Hooks removed, memory intentionally held until unload. See
+	// CleanupRetiredVTables for why these are not freed when the NPC dies.
+	static std::vector<void**> s_RetainedVTables;
 };
 
 extern CBaseNPCFactory* g_pBaseNPCFactory;
