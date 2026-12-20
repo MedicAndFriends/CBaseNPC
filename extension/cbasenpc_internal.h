@@ -62,7 +62,7 @@ public:
 	CBaseNPC_Entity::CBaseNPC* GetNPC(void);
 	void BotThink(void);
 	void BotSpawn(void);
-	static int InstallSharedDestructorHook();
+	static int InstallNPCDestructorHook(void** vtable);
 #ifdef __linux__
 	static void Hook_Destructor( void );
 #else
@@ -78,7 +78,6 @@ public:
 	void DebugConColorMsg( NextBotDebugType debugType, const Color &color, const char *fmt, ... );
 	void DisplayDebugText( const char *text ) { MyNextBotPointer()->DisplayDebugText( text ); };
 
-	static void** vtable;
 	static MCall<void> mOriginalSpawn;
 	static MCall<int, const CTakeDamageInfo&> mOriginalOnTakeDamage;
 	static MCall<int, const CTakeDamageInfo&> mOriginalOnTakeDamage_Alive;
@@ -92,6 +91,14 @@ public:
 	virtual size_t GetEntitySize() override final;
 	virtual void Create_Extra(CBaseEntity* ent) override final;
 	virtual void Create_PostConstructor(CBaseEntity* ent) override final;
+
+	static void RetireEntityVTable(CBaseEntity* entity);
+
+private:
+	static void CleanupRetiredVTables(bool simulating);
+	static bool s_bOriginalCallsInitialized;
+	static std::map<CBaseEntity*, void**> s_EntityVTables;
+	static std::vector<void**> s_RetiredVTables;
 };
 
 extern CBaseNPCFactory* g_pBaseNPCFactory;

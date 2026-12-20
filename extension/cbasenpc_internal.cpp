@@ -8,8 +8,6 @@
 #include <bspflags.h>
 #include <ai_activity.h>
 #include <util.h>
-#include <cstdlib>
-#include <cstring>
 
 // CBaseEntity/any class with a vtable (npc destruction)
 #ifdef __linux__
@@ -19,162 +17,6 @@ SH_DECL_MANUALHOOK0_void(CBaseNPC_Dtor, kNPCDestructorSlot, 0, 0);
 static constexpr int kNPCDestructorSlot = 0;
 SH_DECL_MANUALHOOK1_void(CBaseNPC_Dtor, kNPCDestructorSlot, 0, 0, unsigned int);
 #endif
-
-// Slots that CBaseNPC patches directly on the shared NPC vtable. Other
-// extensions (SDKHooks' SDKHook_Spawn / SDKHook_OnTakeDamage /
-// SDKHook_OnTakeDamageAlive) install their own per-entity SourceHook hooks on
-// these same slots. Pinning them keeps the vfnptr record alive for the lifetime
-// of the vtable, so it can never be destroyed and then re-created from a slot
-// that still holds a dispatcher. Offsets are set in PinSharedNPCVTableSlots.
-SH_DECL_MANUALHOOK0_void(NPCShared_Spawn, 0, 0, 0);
-SH_DECL_MANUALHOOK1(NPCShared_OnTakeDamage, 0, 0, 0, int, const CTakeDamageInfo&);
-SH_DECL_MANUALHOOK1(NPCShared_OnTakeDamage_Alive, 0, 0, 0, int, const CTakeDamageInfo&);
-
-static void Hook_SharedSpawn()
-{
-	RETURN_META(MRES_IGNORED);
-}
-
-static int Hook_SharedOnTakeDamage(const CTakeDamageInfo& info)
-{
-	RETURN_META_VALUE(MRES_IGNORED, 0);
-}
-
-static int Hook_SharedOnTakeDamage_Alive(const CTakeDamageInfo& info)
-{
-	RETURN_META_VALUE(MRES_IGNORED, 0);
-}
-
-// Must run AFTER the VCall::Replace calls in Create_Extra. If it ran first,
-// Replace would overwrite the pinning dispatcher and hand it back as
-// mOriginalSpawn, which is the recursion this is meant to prevent.
-static void PinSharedNPCVTableSlots(void** vtable)
-{
-	static bool s_pinned = false;
-	if (s_pinned)
-		return;
-	s_pinned = true;
-
-	SH_MANUALHOOK_RECONFIGURE(NPCShared_Spawn,
-		CBaseEntity::vSpawn.GetVTableOffset(), 0, 0);
-	SH_MANUALHOOK_RECONFIGURE(NPCShared_OnTakeDamage,
-		CBaseEntity::vOnTakeDamage.GetVTableOffset(), 0, 0);
-	SH_MANUALHOOK_RECONFIGURE(NPCShared_OnTakeDamage_Alive,
-		CBaseCombatCharacter::vOnTakeDamage_Alive.GetVTableOffset(), 0, 0);
-
-	if (!SH_ADD_MANUALDVPHOOK(NPCShared_Spawn, vtable,
-			SH_STATIC(&Hook_SharedSpawn), false))
-		g_pSM->LogError(myself, "Failed to pin shared base_npc Spawn slot");
-
-	if (!SH_ADD_MANUALDVPHOOK(NPCShared_OnTakeDamage, vtable,
-			SH_STATIC(&Hook_SharedOnTakeDamage), false))
-		g_pSM->LogError(myself, "Failed to pin shared base_npc OnTakeDamage slot");
-
-	if (!SH_ADD_MANUALDVPHOOK(NPCShared_OnTakeDamage_Alive, vtable,
-			SH_STATIC(&Hook_SharedOnTakeDamage_Alive), false))
-		g_pSM->LogError(myself, "Failed to pin shared base_npc OnTakeDamage_Alive slot");
-}
-
-// A pristine copy of the shared NPC vtable, taken once the table is fully set
-// up but before any dispatcher is installed on it, plus a record of which slots
-// SourceHook has been seen managing.
-static void** s_cleanNPCVTable = nullptr;
-static bool* s_slotEverTracked = nullptr;
-static bool* s_slotReported = nullptr;
-static bool* s_slotBadOrigReported = nullptr;
-
-static void SnapshotSharedNPCVTable(void** vtable, int entries)
-{
-	if (s_cleanNPCVTable || entries <= 0)
-		return;
-
-	s_cleanNPCVTable = reinterpret_cast<void**>(std::malloc(sizeof(void*) * entries));
-	s_slotEverTracked = reinterpret_cast<bool*>(std::calloc(entries, sizeof(bool)));
-	s_slotReported = reinterpret_cast<bool*>(std::calloc(entries, sizeof(bool)));
-	s_slotBadOrigReported = reinterpret_cast<bool*>(std::calloc(entries, sizeof(bool)));
-	if (!s_cleanNPCVTable || !s_slotEverTracked || !s_slotReported || !s_slotBadOrigReported)
-	{
-		std::free(s_cleanNPCVTable);
-		std::free(s_slotEverTracked);
-		std::free(s_slotReported);
-		std::free(s_slotBadOrigReported);
-		s_cleanNPCVTable = nullptr;
-		s_slotEverTracked = nullptr;
-		s_slotReported = nullptr;
-		s_slotBadOrigReported = nullptr;
-		g_pSM->LogError(myself, "Failed to snapshot the shared base_npc vtable");
-		return;
-	}
-	std::memcpy(s_cleanNPCVTable, vtable, sizeof(void*) * entries);
-}
-
-// The shared NPC vtable outlives every NPC, so a hook removed without
-// restoring its slot leaves a dispatcher behind in a table that is still in
-// use. The next hook on that slot then records the dispatcher as the slot's
-// own "original", and calling the original re-enters the dispatcher forever.
-//
-// Run this on every NPC creation, before PostConstructor lets plugins hook the
-// entity, so the table is observed before anything new touches it.
-//
-// This pass REPORTS ONLY and writes nothing. Restoring a slot proved unsafe in
-// practice: GetOrigVfnPtrEntry cannot see DHooks/DynamicHooks, which patches
-// vtables directly, so a slot it owns can look like an abandoned SourceHook
-// slot. On a live server this pass rewrote ShouldTransmit and
-// UpdateTransmitState -- both hooked by SF2 through DHooks -- which disturbs
-// entity transmission.
-//
-// The crash fix does not depend on this pass. Pinning keeps a live vfnptr
-// record on every slot CBaseNPC owns, so none of them can be destroyed and
-// re-created from a slot that still holds a dispatcher. This pass exists to
-// surface any slot the pins do not cover.
-static void RepairSharedNPCVTable(void** vtable, int entries)
-{
-	if (!s_cleanNPCVTable || !s_slotEverTracked || !s_slotReported || !s_slotBadOrigReported)
-		return;
-
-	for (int slot = 0; slot < entries; ++slot)
-	{
-		void* tracked = SH_GLOB_SHPTR->GetOrigVfnPtrEntry(vtable + slot);
-		if (tracked)
-		{
-			// SourceHook is managing this slot right now; remember that, so a
-			// dispatcher it leaves behind later can be recognised as stale.
-			s_slotEverTracked[slot] = true;
-
-			// If what SourceHook believes is the original no longer matches the
-			// clean table, it has already adopted a dispatcher and this slot
-			// will recurse. Report it once: a slot CBaseNPC owns should be
-			// pinned, so this firing means a pin is missing or ineffective.
-			if (tracked != s_cleanNPCVTable[slot] && !s_slotBadOrigReported[slot])
-			{
-				s_slotBadOrigReported[slot] = true;
-				g_pSM->LogError(myself,
-					"Shared base_npc vtable slot %d has a bad orig entry (%p, expected %p)",
-					slot, tracked, s_cleanNPCVTable[slot]);
-			}
-			continue;
-		}
-
-		if (vtable[slot] == s_cleanNPCVTable[slot])
-			continue;
-
-		// Never seen under SourceHook, so this belongs to something else.
-		if (!s_slotEverTracked[slot])
-			continue;
-
-		// SourceHook has managed this slot before but no longer does, and the
-		// slot still differs from the clean table. That is either an abandoned
-		// dispatcher or another hooking library's patch, and the two cannot be
-		// told apart from here, so report it once and leave the slot alone.
-		if (!s_slotReported[slot])
-		{
-			s_slotReported[slot] = true;
-			g_pSM->LogMessage(myself,
-				"Stale entry in shared base_npc vtable slot %d (%p, clean %p) - not modified",
-				slot, vtable[slot], s_cleanNPCVTable[slot]);
-		}
-	}
-}
 
 // INextBotEventResponder
 SH_DECL_HOOK0_void(INextBotComponent, Update, SH_NOATTRIB, 0);
@@ -195,10 +37,12 @@ SH_DECL_HOOK0(IBody, GetHullMaxs, const, 0, const Vector&);
 SH_DECL_HOOK0(IBody, GetSolidMask, const, 0, unsigned int);
 
 CBaseNPCFactory* g_pBaseNPCFactory = nullptr;
-void** CBaseNPC_Entity::vtable = nullptr;
 MCall<void> CBaseNPC_Entity::mOriginalSpawn;
 MCall<int, const CTakeDamageInfo&> CBaseNPC_Entity::mOriginalOnTakeDamage;
 MCall<int, const CTakeDamageInfo&> CBaseNPC_Entity::mOriginalOnTakeDamage_Alive;
+bool CBaseNPCFactory::s_bOriginalCallsInitialized = false;
+std::map<CBaseEntity*, void**> CBaseNPCFactory::s_EntityVTables;
+std::vector<void**> CBaseNPCFactory::s_RetiredVTables;
 
 CBaseNPCFactory::CBaseNPCFactory()
 : CustomFactory("base_npc", &NextBotCombatCharacter::NextBotCombatCharacter_Ctor)
@@ -207,46 +51,47 @@ CBaseNPCFactory::CBaseNPCFactory()
 
 CBaseNPCFactory::~CBaseNPCFactory()
 {
+	if (g_pSM)
+		g_pSM->RemoveGameFrameHook(&CBaseNPCFactory::CleanupRetiredVTables);
+
+	for (void** vtable : s_RetiredVTables)
+	{
+		g_pPluginEntityFactories->RemoveNPCHooks(vtable);
+		vtable_free(vtable);
+	}
+	s_RetiredVTables.clear();
 }
 
 void CBaseNPCFactory::Create_Extra(CBaseEntity* ent)
 {
-	// Replace the vtable with ours
-	if (CBaseNPC_Entity::vtable == nullptr)
+	// Give each NPC its own table so per-entity SDKHooks do not share one hook chain.
+	void** vtable = vtable_dup(ent, NextBotCombatCharacter::vtable_entries);
+
+	void** nativeVTable = *reinterpret_cast<void***>(ent);
+	for (int slot : {CBaseEntity::offset_GetDataDescMap, CBaseEntity::offset_UpdateOnRemove, kNPCDestructorSlot})
 	{
-		CBaseNPC_Entity::vtable = vtable_dup(ent, NextBotCombatCharacter::vtable_entries);
+		// SourceHook dispatchers copied from a native table cannot serve as the
+		// original implementation on the cloned table.
+		if (void* original = SH_GLOB_SHPTR->GetOrigVfnPtrEntry(nativeVTable + slot))
+			vtable[slot] = original;
+	}
 
-		// SourceHook tracks the address of each hooked vtable slot. A dispatcher
-		// copied from the native table cannot serve as the clone's original.
-		// Repair every slot rather than a whitelist: any slot already hooked on
-		// the native table has had a dispatcher copied into the clone.
-		void** nativeVTable = *reinterpret_cast<void***>(ent);
-		for (int slot = 0; slot < NextBotCombatCharacter::vtable_entries; ++slot)
-		{
-			if (void* original = SH_GLOB_SHPTR->GetOrigVfnPtrEntry(nativeVTable + slot))
-				CBaseNPC_Entity::vtable[slot] = original;
-		}
-
-		void* original = nullptr;
-		original = CBaseEntity::vSpawn.Replace(CBaseNPC_Entity::vtable, &CBaseNPC_Entity::BotSpawn);
+	void* original = CBaseEntity::vSpawn.Replace(vtable, &CBaseNPC_Entity::BotSpawn);
+	if (!s_bOriginalCallsInitialized)
 		CBaseNPC_Entity::mOriginalSpawn.Init(original);
-		original = CBaseEntity::vOnTakeDamage.Replace(CBaseNPC_Entity::vtable, &CBaseNPC_Entity::OnTakeDamage);
+
+	original = CBaseEntity::vOnTakeDamage.Replace(vtable, &CBaseNPC_Entity::OnTakeDamage);
+	if (!s_bOriginalCallsInitialized)
 		CBaseNPC_Entity::mOriginalOnTakeDamage.Init(original);
-		original = CBaseCombatCharacter::vOnTakeDamage_Alive.Replace(CBaseNPC_Entity::vtable, &CBaseNPC_Entity::OnTakeDamage_Alive);
+
+	original = CBaseCombatCharacter::vOnTakeDamage_Alive.Replace(vtable, &CBaseNPC_Entity::OnTakeDamage_Alive);
+	if (!s_bOriginalCallsInitialized)
 		CBaseNPC_Entity::mOriginalOnTakeDamage_Alive.Init(original);
 
-		// Record the clean table before anything installs a dispatcher on it.
-		SnapshotSharedNPCVTable(CBaseNPC_Entity::vtable, NextBotCombatCharacter::vtable_entries);
-
-		// Keep these slots' vfnptr records alive for the lifetime of the vtable.
-		PinSharedNPCVTableSlots(CBaseNPC_Entity::vtable);
-	}
-	g_pPluginEntityFactories->InstallSharedNPCHooks(CBaseNPC_Entity::vtable);
-
-	// Every NPC creation, while no plugin has hooked this entity yet.
-	RepairSharedNPCVTable(CBaseNPC_Entity::vtable, NextBotCombatCharacter::vtable_entries);
-
-	vtable_replace(ent, CBaseNPC_Entity::vtable);
+	s_bOriginalCallsInitialized = true;
+	g_pPluginEntityFactories->InstallNPCHooks(vtable);
+	s_EntityVTables[ent] = vtable;
+	vtable_replace(ent, vtable);
 	new (((CBaseNPC_Entity*)ent)->GetNPC()) CBaseNPC_Entity::CBaseNPC((NextBotCombatCharacter*)ent);
 }
 
@@ -268,7 +113,7 @@ CBaseNPC_Entity::CBaseNPC::CBaseNPC(NextBotCombatCharacter* ent) : CExtNPC()
 	m_type[0] = '\0';
 	m_hookids.push_back(SH_ADD_HOOK(INextBot, GetLocomotionInterface, bot, SH_MEMBER(this, &CBaseNPC_Entity::CBaseNPC::Hook_GetLocomotionInterface), false));
 	m_hookids.push_back(SH_ADD_HOOK(INextBot, GetBodyInterface, bot, SH_MEMBER(this, &CBaseNPC_Entity::CBaseNPC::Hook_GetBodyInterface), false));
-	if (!g_pPluginEntityFactories->HasSharedNPCDestructorHook(ent))
+	if (!g_pPluginEntityFactories->HasNPCDestructorHook(ent))
 		m_hookids.push_back(SH_ADD_MANUALHOOK(CBaseNPC_Dtor, ent, SH_STATIC(&CBaseNPC_Entity::Hook_Destructor), false));
 }
 
@@ -295,7 +140,7 @@ IBody* CBaseNPC_Entity::CBaseNPC::Hook_GetBodyInterface(void) const
 	RETURN_META_VALUE(MRES_SUPERCEDE, m_pBody);
 }
 
-int CBaseNPC_Entity::InstallSharedDestructorHook()
+int CBaseNPC_Entity::InstallNPCDestructorHook(void** vtable)
 {
 	return SH_ADD_MANUALDVPHOOK(CBaseNPC_Dtor, vtable, SH_STATIC(&CBaseNPC_Entity::Hook_Destructor), false);
 }
@@ -318,6 +163,33 @@ void CBaseNPC_Entity::BotDestroy(void)
 
 	CBaseNPC* npc = this->GetNPC();
 	npc->~CBaseNPC();
+	CBaseNPCFactory::RetireEntityVTable(this);
+}
+
+void CBaseNPCFactory::RetireEntityVTable(CBaseEntity* entity)
+{
+	auto it = s_EntityVTables.find(entity);
+	if (it == s_EntityVTables.end())
+		return;
+
+	s_RetiredVTables.push_back(it->second);
+	s_EntityVTables.erase(it);
+
+	if (s_RetiredVTables.size() == 1 && g_pSM)
+		g_pSM->AddGameFrameHook(&CBaseNPCFactory::CleanupRetiredVTables);
+}
+
+void CBaseNPCFactory::CleanupRetiredVTables(bool)
+{
+	for (void** vtable : s_RetiredVTables)
+	{
+		g_pPluginEntityFactories->RemoveNPCHooks(vtable);
+		vtable_free(vtable);
+	}
+	s_RetiredVTables.clear();
+
+	if (g_pSM)
+		g_pSM->RemoveGameFrameHook(&CBaseNPCFactory::CleanupRetiredVTables);
 }
 
 void CBaseNPC_Entity::BotSpawn(void)
